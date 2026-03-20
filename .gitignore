@@ -1,0 +1,8 @@
+node_modules/
+.claude/
+
+src/bundle.js
+src/bundle.js.map
+
+.DS_Store
+Thumbs.db
