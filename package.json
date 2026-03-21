@@ -4,14 +4,20 @@
   "description": "A lightweight Markdown editor",
   "main": "electron/main.js",
   "scripts": {
-    "start": "electron .",
-    "build": "node build.js"
+    "start": "node build.js && electron .",
+    "build": "node build.js",
+    "pack": "node build.js && electron-builder --dir",
+    "dist": "node build.js && electron-builder",
+    "dist:win": "node build.js && electron-builder --win",
+    "dist:mac": "node build.js && electron-builder --mac",
+    "dist:linux": "node build.js && electron-builder --linux"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "devDependencies": {
-    "electron": "^41.0.3"
+    "electron": "^41.0.3",
+    "electron-builder": "^26.8.1"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.1",
@@ -22,7 +28,42 @@
     "@codemirror/state": "^6.6.0",
     "@codemirror/view": "^6.40.0",
     "@lezer/highlight": "^1.2.3",
+    "electron-updater": "^6.8.3",
     "esbuild": "^0.27.4",
     "markdown-it": "^14.1.1"
+  },
+  "build": {
+    "appId": "com.markdown-editor.app",
+    "productName": "Markdown Editor",
+    "files": [
+      "electron/**/*",
+      "src/index.html",
+      "src/style.css",
+      "src/bundle.js",
+      "src/bundle.js.map"
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "build/icon.ico",
+      "signAndEditExecutable": false
+    },
+    "mac": {
+      "target": "dmg",
+      "icon": "build/icon.icns"
+    },
+    "linux": {
+      "target": "AppImage",
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "installerLanguages": ["zh_CN", "en_US"]
+    },
+    "publish": {
+      "provider": "github",
+      "owner": "aklycoh",
+      "repo": "markdown-editor"
+    }
   }
 }

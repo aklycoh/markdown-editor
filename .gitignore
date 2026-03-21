@@ -4,5 +4,7 @@ node_modules/
 src/bundle.js
 src/bundle.js.map
 
+dist/
+
 .DS_Store
 Thumbs.db

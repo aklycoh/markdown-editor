@@ -1,4 +1,5 @@
 const { app, BrowserWindow, dialog, ipcMain, Menu } = require('electron');
+const { autoUpdater } = require('electron-updater');
 const path = require('path');
 const fs = require('fs');
 
@@ -80,6 +81,12 @@ function createWindow() {
           click: () => mainWindow.webContents.send('menu-close')
         },
         { type: 'separator' },
+        {
+          label: '导出 PDF',
+          accelerator: 'CmdOrCtrl+P',
+          click: () => mainWindow.webContents.send('menu-export-pdf')
+        },
+        { type: 'separator' },
         { label: '退出', role: 'quit' }
       ]
     },
@@ -145,7 +152,6 @@ async function handleOpenFile() {
 
     const filePath = result.filePaths[0];
     const content = fs.readFileSync(filePath, 'utf-8');
-    mainWindow.setTitle(`Markdown Editor - ${path.basename(filePath)}`);
     mainWindow.webContents.send('file-opened', { filePath, content });
     return { success: true, filePath };
   } catch (err) {
@@ -219,7 +225,101 @@ ipcMain.handle('save-file-as', async (event, { content }) => {
   }
 });
 
-app.whenReady().then(createWindow);
+ipcMain.handle('export-pdf', async (event, { html }) => {
+  try {
+    const result = await dialog.showSaveDialog(mainWindow, {
+      filters: [{ name: 'PDF', extensions: ['pdf'] }],
+      defaultPath: 'document.pdf'
+    });
+    if (result.canceled) {
+      return { success: false };
+    }
+
+    const pdfWindow = new BrowserWindow({
+      width: 800,
+      height: 600,
+      show: false,
+      webPreferences: { contextIsolation: true, nodeIntegration: false }
+    });
+
+    const fullHtml = `<!DOCTYPE html>
+<html><head><meta charset="UTF-8"><style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; color: #1a1a1a; padding: 32px 48px; line-height: 1.7; font-size: 15px; }
+  h1, h2, h3, h4, h5, h6 { margin: 1.2em 0 0.6em; font-weight: 600; line-height: 1.3; }
+  h1 { font-size: 2em; border-bottom: 1px solid #ddd; padding-bottom: 0.3em; }
+  h2 { font-size: 1.5em; border-bottom: 1px solid #ddd; padding-bottom: 0.3em; }
+  h3 { font-size: 1.25em; }
+  p { margin: 0.8em 0; }
+  a { color: #0366d6; text-decoration: none; }
+  code { background: #f0f0f0; padding: 2px 6px; border-radius: 4px; font-family: Consolas, monospace; font-size: 0.9em; }
+  pre { background: #f6f6f6; border: 1px solid #ddd; border-radius: 6px; padding: 16px; overflow-x: auto; margin: 1em 0; }
+  pre code { background: none; padding: 0; font-size: 13px; }
+  blockquote { border-left: 3px solid #999; padding: 0.5em 1em; margin: 1em 0; color: #555; background: #f9f9f9; }
+  ul, ol { padding-left: 2em; margin: 0.8em 0; }
+  li { margin: 0.3em 0; }
+  table { width: 100%; border-collapse: collapse; margin: 1em 0; }
+  th, td { border: 1px solid #ddd; padding: 8px 12px; text-align: left; }
+  th { background: #f0f0f0; font-weight: 600; }
+  tr:nth-child(even) { background: #fafafa; }
+  hr { border: none; border-top: 1px solid #ddd; margin: 1.5em 0; }
+  img { max-width: 100%; }
+</style></head><body>${html}</body></html>`;
+
+    await pdfWindow.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(fullHtml));
+    const pdfData = await pdfWindow.webContents.printToPDF({
+      printBackground: true,
+      margins: { top: 0.4, bottom: 0.4, left: 0.4, right: 0.4 }
+    });
+    pdfWindow.destroy();
+
+    fs.writeFileSync(result.filePath, pdfData);
+    return { success: true, filePath: result.filePath };
+  } catch (err) {
+    showOperationError('导出 PDF 失败', err);
+    return { success: false, error: err.message };
+  }
+});
+
+// Auto-updater setup
+function setupAutoUpdater() {
+  autoUpdater.autoDownload = true;
+  autoUpdater.autoInstallOnAppQuit = true;
+
+  autoUpdater.on('update-available', (info) => {
+    dialog.showMessageBox(mainWindow, {
+      type: 'info',
+      title: '发现新版本',
+      message: `发现新版本 v${info.version}，正在后台下载...`,
+      buttons: ['确定']
+    });
+  });
+
+  autoUpdater.on('update-downloaded', (info) => {
+    dialog.showMessageBox(mainWindow, {
+      type: 'info',
+      title: '更新就绪',
+      message: `新版本 v${info.version} 已下载完成，重启应用即可完成更新。`,
+      buttons: ['稍后重启', '立即重启'],
+      defaultId: 1
+    }).then((result) => {
+      if (result.response === 1) {
+        allowWindowClose = true;
+        autoUpdater.quitAndInstall();
+      }
+    });
+  });
+
+  autoUpdater.on('error', (err) => {
+    console.error('Auto-updater error:', err);
+  });
+
+  autoUpdater.checkForUpdatesAndNotify();
+}
+
+app.whenReady().then(() => {
+  createWindow();
+  setupAutoUpdater();
+});
 
 app.on('window-all-closed', () => {
   app.quit();

@@ -59,11 +59,16 @@ document.addEventListener('mouseup', () => {
 });
 
 // Scroll sync (proportional)
-const editorScroller = editorPane.querySelector('.cm-scroller');
 const previewPane = document.getElementById('preview-pane');
 let syncingScroll = false;
 
-if (editorScroller) {
+function setupScrollSync() {
+  const editorScroller = editorPane.querySelector('.cm-scroller');
+  if (!editorScroller) {
+    requestAnimationFrame(setupScrollSync);
+    return;
+  }
+
   editorScroller.addEventListener('scroll', () => {
     if (syncingScroll) return;
     syncingScroll = true;
@@ -80,6 +85,8 @@ if (editorScroller) {
     requestAnimationFrame(() => { syncingScroll = false; });
   });
 }
+
+setupScrollSync();
 
 // UI helpers
 function setModified(modified) {
@@ -183,6 +190,23 @@ async function closeFile() {
   editorView.focus();
 }
 
+async function exportPDF() {
+  const html = previewContent.innerHTML;
+  if (!html || !html.trim()) {
+    setStatus('没有可导出的内容');
+    return;
+  }
+  setStatus('正在导出 PDF...');
+  const result = await window.electronAPI.exportPDF({ html });
+  if (result.success) {
+    setStatus('PDF 已导出');
+  } else if (result.error) {
+    showOperationError('导出 PDF', result.error);
+  } else {
+    setStatus('就绪');
+  }
+}
+
 function showSyntaxHelp() {
   // Remove existing dialog if any
   const existing = document.getElementById('syntax-help-overlay');
@@ -266,6 +290,7 @@ function hello() {
 document.getElementById('btn-new').addEventListener('click', newFile);
 document.getElementById('btn-open').addEventListener('click', openFile);
 document.getElementById('btn-save').addEventListener('click', saveFile);
+document.getElementById('btn-export-pdf').addEventListener('click', exportPDF);
 document.getElementById('btn-close').addEventListener('click', closeFile);
 
 // Menu events from main process
@@ -274,6 +299,7 @@ window.electronAPI.onMenuOpen(openFile);
 window.electronAPI.onMenuSave(saveFile);
 window.electronAPI.onMenuSaveAs(saveFileAs);
 window.electronAPI.onMenuClose(closeFile);
+window.electronAPI.onMenuExportPDF(exportPDF);
 window.electronAPI.onMenuHelpSyntax(showSyntaxHelp);
 window.electronAPI.onFileOpened(({ filePath, content }) => {
   currentFilePath = filePath;

@@ -34,9 +34,9 @@ export function renderMarkdown(text) {
   return md.render(text);
 }
 
-let debounceTimer = null;
-
 export function setupPreview(previewElement, getContent) {
+  let debounceTimer = null;
+
   function update() {
     const content = getContent();
     previewElement.innerHTML = renderMarkdown(content);
