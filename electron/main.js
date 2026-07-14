@@ -1,14 +1,139 @@
-const { app, BrowserWindow, dialog, ipcMain, Menu } = require('electron');
-const { autoUpdater } = require('electron-updater');
+const { app, BrowserWindow, dialog, ipcMain, Menu, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
+const { pathToFileURL } = require('url');
+const { createDraftStore } = require('./draft-store');
+const {
+  atomicWriteFile,
+  decodeDocument,
+  defaultDocumentFormat,
+  encodeDocument,
+  normalizeFormat
+} = require('./file-utils');
+
+if (process.env.MARKDOWN_EDITOR_SMOKE_USER_DATA) {
+  app.setPath('userData', process.env.MARKDOWN_EDITOR_SMOKE_USER_DATA);
+}
 
 let mainWindow;
 let isDocumentModified = false;
 let allowWindowClose = false;
+let cachedAutoUpdater;
+let draftStore;
+let documentWatcher;
+let watchedFilePath;
+let watchNotificationTimer;
 
 function showOperationError(title, error) {
   dialog.showErrorBox(title, error.message || String(error));
+}
+
+function getAutoUpdater() {
+  if (cachedAutoUpdater !== undefined) {
+    return cachedAutoUpdater;
+  }
+
+  try {
+    cachedAutoUpdater = require('electron-updater').autoUpdater;
+  } catch (error) {
+    console.warn('electron-updater is unavailable:', error.message);
+    cachedAutoUpdater = null;
+  }
+
+  return cachedAutoUpdater;
+}
+
+function documentBaseUrl(filePath) {
+  if (!filePath) {
+    return null;
+  }
+
+  return pathToFileURL(`${path.dirname(filePath)}${path.sep}`).href;
+}
+
+function ensureMarkdownExtension(filePath) {
+  return path.extname(filePath) ? filePath : `${filePath}.md`;
+}
+
+function isSafeExternalUrl(url) {
+  try {
+    return ['http:', 'https:', 'mailto:'].includes(new URL(url).protocol);
+  } catch {
+    return false;
+  }
+}
+
+function openExternalUrl(url) {
+  if (!isSafeExternalUrl(url)) {
+    return false;
+  }
+
+  shell.openExternal(url).catch((error) => {
+    console.error('Failed to open external URL:', error);
+  });
+  return true;
+}
+
+function stopDocumentWatcher() {
+  clearTimeout(watchNotificationTimer);
+  watchNotificationTimer = null;
+  if (documentWatcher) {
+    documentWatcher.close();
+    documentWatcher = null;
+  }
+  watchedFilePath = null;
+}
+
+function watchDocument(filePath) {
+  stopDocumentWatcher();
+  watchedFilePath = filePath;
+  try {
+    documentWatcher = fs.watch(filePath, { persistent: false }, () => {
+      clearTimeout(watchNotificationTimer);
+      watchNotificationTimer = setTimeout(() => {
+        if (mainWindow && !mainWindow.isDestroyed() && watchedFilePath === filePath) {
+          mainWindow.webContents.send('file-changed-externally', { filePath });
+        }
+      }, 250);
+    });
+    documentWatcher.on('error', (error) => {
+      console.warn('Document watcher stopped:', error.message);
+      stopDocumentWatcher();
+    });
+  } catch (error) {
+    console.warn('Unable to watch document:', error.message);
+    stopDocumentWatcher();
+  }
+}
+
+async function openDocument(filePath) {
+  const buffer = await fs.promises.readFile(filePath);
+  const { content, format } = decodeDocument(buffer);
+  mainWindow.webContents.send('file-opened', {
+    filePath,
+    content,
+    format,
+    baseUrl: documentBaseUrl(filePath)
+  });
+  watchDocument(filePath);
+  return { success: true, filePath, format };
+}
+
+async function saveDocument(filePath, content, format) {
+  const normalizedFormat = normalizeFormat(format);
+  const buffer = encodeDocument(content, normalizedFormat);
+  stopDocumentWatcher();
+  await atomicWriteFile(filePath, buffer);
+  watchDocument(filePath);
+  isDocumentModified = false;
+  mainWindow.setTitle(`Markdown Editor - ${path.basename(filePath)}`);
+  return {
+    success: true,
+    filePath,
+    format: normalizedFormat,
+    baseUrl: documentBaseUrl(filePath)
+  };
 }
 
 function createWindow() {
@@ -23,12 +148,41 @@ function createWindow() {
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
-      nodeIntegration: false
+      nodeIntegration: false,
+      sandbox: true
     },
     title: 'Markdown Editor'
   });
 
+  if (process.env.MARKDOWN_EDITOR_SMOKE_TEST === '1') {
+    mainWindow.webContents.once('did-fail-load', (event, errorCode, errorDescription) => {
+      console.error(`Smoke test load failed (${errorCode}): ${errorDescription}`);
+      app.exit(1);
+    });
+    mainWindow.webContents.once('did-finish-load', async () => {
+      try {
+        const ready = await mainWindow.webContents.executeJavaScript(
+          'Boolean(window.electronAPI && document.querySelector(".cm-editor") && document.getElementById("preview-content"))'
+        );
+        app.exit(ready ? 0 : 1);
+      } catch (error) {
+        console.error('Smoke test renderer check failed:', error);
+        app.exit(1);
+      }
+    });
+  }
+
   mainWindow.loadFile(path.join(__dirname, '..', 'src', 'index.html'));
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    openExternalUrl(url);
+    return { action: 'deny' };
+  });
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    if (url !== mainWindow.webContents.getURL()) {
+      event.preventDefault();
+      openExternalUrl(url);
+    }
+  });
   mainWindow.on('close', async (event) => {
     if (allowWindowClose || !isDocumentModified) {
       return;
@@ -46,6 +200,9 @@ function createWindow() {
     });
 
     if (result.response === 1) {
+      await draftStore.clear().catch((error) => {
+        console.warn('Failed to clear discarded recovery draft:', error.message);
+      });
       allowWindowClose = true;
       mainWindow.close();
     }
@@ -125,7 +282,7 @@ function createWindow() {
             d.showMessageBox(mainWindow, {
               type: 'info',
               title: '关于 Markdown Editor',
-              message: 'Markdown Editor v1.0.0',
+              message: `Markdown Editor v${app.getVersion()}`,
               detail: '一款轻量级的 Markdown 编辑器\n支持语法高亮、自动补全和实时预览'
             });
           }
@@ -150,10 +307,7 @@ async function handleOpenFile() {
       return { success: false, canceled: true };
     }
 
-    const filePath = result.filePaths[0];
-    const content = fs.readFileSync(filePath, 'utf-8');
-    mainWindow.webContents.send('file-opened', { filePath, content });
-    return { success: true, filePath };
+    return await openDocument(result.filePaths[0]);
   } catch (err) {
     showOperationError('打开文件失败', err);
     return { success: false, error: err.message };
@@ -161,6 +315,17 @@ async function handleOpenFile() {
 }
 
 ipcMain.handle('open-file', handleOpenFile);
+ipcMain.handle('open-file-path', async (event, filePath) => {
+  try {
+    if (typeof filePath !== 'string' || !filePath) {
+      return { success: false, error: '无效的文件路径' };
+    }
+    return await openDocument(filePath);
+  } catch (err) {
+    showOperationError('打开文件失败', err);
+    return { success: false, error: err.message };
+  }
+});
 ipcMain.on('set-dirty-state', (event, modified) => {
   isDocumentModified = Boolean(modified);
 });
@@ -172,30 +337,30 @@ ipcMain.on('set-window-title', (event, filePath) => {
   if (filePath) {
     mainWindow.setTitle(`Markdown Editor - ${path.basename(filePath)}`);
   } else {
+    stopDocumentWatcher();
     mainWindow.setTitle('Markdown Editor');
   }
 });
 
-ipcMain.handle('save-file', async (event, { filePath, content }) => {
+ipcMain.handle('save-file', async (event, { filePath, content, format }) => {
   try {
     if (filePath) {
-      fs.writeFileSync(filePath, content, 'utf-8');
-      isDocumentModified = false;
-      mainWindow.setTitle(`Markdown Editor - ${path.basename(filePath)}`);
-      return { success: true, filePath };
+      return await saveDocument(filePath, content, format);
     }
     // No path, trigger save-as
     const result = await dialog.showSaveDialog(mainWindow, {
+      defaultPath: '未命名.md',
       filters: [
         { name: 'Markdown', extensions: ['md'] },
         { name: '所有文件', extensions: ['*'] }
       ]
     });
     if (!result.canceled) {
-      fs.writeFileSync(result.filePath, content, 'utf-8');
-      isDocumentModified = false;
-      mainWindow.setTitle(`Markdown Editor - ${path.basename(result.filePath)}`);
-      return { success: true, filePath: result.filePath };
+      return await saveDocument(
+        ensureMarkdownExtension(result.filePath),
+        content,
+        format || defaultDocumentFormat()
+      );
     }
     return { success: false };
   } catch (err) {
@@ -204,19 +369,21 @@ ipcMain.handle('save-file', async (event, { filePath, content }) => {
   }
 });
 
-ipcMain.handle('save-file-as', async (event, { content }) => {
+ipcMain.handle('save-file-as', async (event, { content, format, filePath }) => {
   try {
     const result = await dialog.showSaveDialog(mainWindow, {
+      defaultPath: filePath || '未命名.md',
       filters: [
         { name: 'Markdown', extensions: ['md'] },
         { name: '所有文件', extensions: ['*'] }
       ]
     });
     if (!result.canceled) {
-      fs.writeFileSync(result.filePath, content, 'utf-8');
-      isDocumentModified = false;
-      mainWindow.setTitle(`Markdown Editor - ${path.basename(result.filePath)}`);
-      return { success: true, filePath: result.filePath };
+      return await saveDocument(
+        ensureMarkdownExtension(result.filePath),
+        content,
+        format || defaultDocumentFormat()
+      );
     }
     return { success: false };
   } catch (err) {
@@ -225,7 +392,35 @@ ipcMain.handle('save-file-as', async (event, { content }) => {
   }
 });
 
+ipcMain.handle('get-default-document-format', () => defaultDocumentFormat());
+ipcMain.handle('get-document-base-url', (event, filePath) => {
+  if (typeof filePath !== 'string' || !filePath) {
+    return { success: false };
+  }
+  return { success: true, baseUrl: documentBaseUrl(filePath) };
+});
+ipcMain.handle('get-recovery-draft', () => draftStore.get());
+ipcMain.handle('save-recovery-draft', async (event, draft) => {
+  try {
+    return await draftStore.save(draft);
+  } catch (error) {
+    console.warn('Failed to save recovery draft:', error.message);
+    return { success: false, error: error.message };
+  }
+});
+ipcMain.handle('clear-recovery-draft', async () => {
+  try {
+    return await draftStore.clear();
+  } catch (error) {
+    console.warn('Failed to clear recovery draft:', error.message);
+    return { success: false, error: error.message };
+  }
+});
+ipcMain.handle('open-external', (event, url) => ({ success: openExternalUrl(url) }));
+
 ipcMain.handle('export-pdf', async (event, { html }) => {
+  let pdfWindow;
+  let temporaryHtmlPath;
   try {
     const result = await dialog.showSaveDialog(mainWindow, {
       filters: [{ name: 'PDF', extensions: ['pdf'] }],
@@ -235,53 +430,67 @@ ipcMain.handle('export-pdf', async (event, { html }) => {
       return { success: false };
     }
 
-    const pdfWindow = new BrowserWindow({
+    const printCss = await fs.promises.readFile(
+      path.join(__dirname, '..', 'src', 'print.css'),
+      'utf8'
+    );
+    temporaryHtmlPath = path.join(
+      os.tmpdir(),
+      `markdown-editor-pdf-${process.pid}-${Date.now()}.html`
+    );
+    const fullHtml = `<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data: file: http: https:; font-src data:">
+<style>${printCss}</style></head><body>${html}</body></html>`;
+    await atomicWriteFile(temporaryHtmlPath, Buffer.from(fullHtml, 'utf8'));
+
+    pdfWindow = new BrowserWindow({
       width: 800,
       height: 600,
       show: false,
-      webPreferences: { contextIsolation: true, nodeIntegration: false }
+      webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true }
     });
-
-    const fullHtml = `<!DOCTYPE html>
-<html><head><meta charset="UTF-8"><style>
-  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; color: #1a1a1a; padding: 32px 48px; line-height: 1.7; font-size: 15px; }
-  h1, h2, h3, h4, h5, h6 { margin: 1.2em 0 0.6em; font-weight: 600; line-height: 1.3; }
-  h1 { font-size: 2em; border-bottom: 1px solid #ddd; padding-bottom: 0.3em; }
-  h2 { font-size: 1.5em; border-bottom: 1px solid #ddd; padding-bottom: 0.3em; }
-  h3 { font-size: 1.25em; }
-  p { margin: 0.8em 0; }
-  a { color: #0366d6; text-decoration: none; }
-  code { background: #f0f0f0; padding: 2px 6px; border-radius: 4px; font-family: Consolas, monospace; font-size: 0.9em; }
-  pre { background: #f6f6f6; border: 1px solid #ddd; border-radius: 6px; padding: 16px; overflow-x: auto; margin: 1em 0; }
-  pre code { background: none; padding: 0; font-size: 13px; }
-  blockquote { border-left: 3px solid #999; padding: 0.5em 1em; margin: 1em 0; color: #555; background: #f9f9f9; }
-  ul, ol { padding-left: 2em; margin: 0.8em 0; }
-  li { margin: 0.3em 0; }
-  table { width: 100%; border-collapse: collapse; margin: 1em 0; }
-  th, td { border: 1px solid #ddd; padding: 8px 12px; text-align: left; }
-  th { background: #f0f0f0; font-weight: 600; }
-  tr:nth-child(even) { background: #fafafa; }
-  hr { border: none; border-top: 1px solid #ddd; margin: 1.5em 0; }
-  img { max-width: 100%; }
-</style></head><body>${html}</body></html>`;
-
-    await pdfWindow.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(fullHtml));
+    await pdfWindow.loadFile(temporaryHtmlPath);
+    await pdfWindow.webContents.executeJavaScript(`Promise.race([
+      Promise.all(Array.from(document.images).map((image) => image.complete
+        ? Promise.resolve()
+        : new Promise((resolve) => {
+            image.addEventListener('load', resolve, { once: true });
+            image.addEventListener('error', resolve, { once: true });
+          }))),
+      new Promise((resolve) => setTimeout(resolve, 5000))
+    ])`);
     const pdfData = await pdfWindow.webContents.printToPDF({
       printBackground: true,
       margins: { top: 0.4, bottom: 0.4, left: 0.4, right: 0.4 }
     });
-    pdfWindow.destroy();
-
-    fs.writeFileSync(result.filePath, pdfData);
+    await atomicWriteFile(result.filePath, pdfData);
     return { success: true, filePath: result.filePath };
   } catch (err) {
     showOperationError('导出 PDF 失败', err);
     return { success: false, error: err.message };
+  } finally {
+    if (pdfWindow && !pdfWindow.isDestroyed()) {
+      pdfWindow.destroy();
+    }
+    if (temporaryHtmlPath) {
+      await fs.promises.rm(temporaryHtmlPath, { force: true }).catch(() => {});
+    }
   }
 });
 
 // Auto-updater setup
 function setupAutoUpdater() {
+  if (!app.isPackaged) {
+    console.info('Auto-updater disabled in development mode.');
+    return;
+  }
+
+  const autoUpdater = getAutoUpdater();
+  if (!autoUpdater) {
+    return;
+  }
+
   autoUpdater.autoDownload = true;
   autoUpdater.autoInstallOnAppQuit = true;
 
@@ -313,10 +522,13 @@ function setupAutoUpdater() {
     console.error('Auto-updater error:', err);
   });
 
-  autoUpdater.checkForUpdatesAndNotify();
+  autoUpdater.checkForUpdatesAndNotify().catch((err) => {
+    console.error('Failed to check for updates:', err);
+  });
 }
 
 app.whenReady().then(() => {
+  draftStore = createDraftStore(app.getPath('userData'));
   createWindow();
   setupAutoUpdater();
 });

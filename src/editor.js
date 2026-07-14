@@ -4,6 +4,7 @@ import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirro
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { languages } from '@codemirror/language-data';
 import { syntaxHighlighting, HighlightStyle, bracketMatching } from '@codemirror/language';
+import { search, searchKeymap } from '@codemirror/search';
 import { tags } from '@lezer/highlight';
 import { markdownAutocompletion } from './autocomplete.js';
 
@@ -100,7 +101,7 @@ const darkTheme = EditorView.theme({
   }
 }, { dark: true });
 
-export function createEditor(parent, onChange) {
+export function createEditor(parent, onChange, onUpdate) {
   const state = EditorState.create({
     doc: '',
     extensions: [
@@ -114,14 +115,19 @@ export function createEditor(parent, onChange) {
       syntaxHighlighting(markdownHighlightStyle),
       markdown({ base: markdownLanguage, codeLanguages: languages }),
       markdownAutocompletion(),
+      search({ top: true }),
       keymap.of([
         ...defaultKeymap,
         ...historyKeymap,
+        ...searchKeymap,
         indentWithTab
       ]),
       EditorView.updateListener.of((update) => {
         if (update.docChanged && onChange) {
           onChange(update.state.doc.toString());
+        }
+        if ((update.docChanged || update.selectionSet) && onUpdate) {
+          onUpdate(update.state);
         }
       }),
       EditorView.lineWrapping
@@ -148,4 +154,13 @@ export function setEditorContent(view, content) {
 
 export function getEditorContent(view) {
   return view.state.doc.toString();
+}
+
+export function focusEditorPosition(view, position) {
+  const anchor = Math.max(0, Math.min(position, view.state.doc.length));
+  view.dispatch({
+    selection: { anchor },
+    effects: EditorView.scrollIntoView(anchor, { y: 'start', yMargin: 24 })
+  });
+  view.focus();
 }

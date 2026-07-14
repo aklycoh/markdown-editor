@@ -1,4 +1,9 @@
-import { createEditor, setEditorContent, getEditorContent } from './editor.js';
+import {
+  createEditor,
+  focusEditorPosition,
+  getEditorContent,
+  setEditorContent
+} from './editor.js';
 import { setupPreview } from './preview.js';
 
 // State
@@ -6,6 +11,11 @@ let currentFilePath = null;
 let isModified = false;
 let editorView = null;
 let preview = null;
+let documentFormat = { encoding: 'utf8', bom: true, eol: 'crlf' };
+let documentBaseUrl = null;
+let draftTimer = null;
+let statusTimer = null;
+let isProgrammaticChange = false;
 
 // DOM elements
 const editorPane = document.getElementById('editor-pane');
@@ -13,18 +23,30 @@ const previewContent = document.getElementById('preview-content');
 const fileNameEl = document.getElementById('file-name');
 const modifiedIndicator = document.getElementById('modified-indicator');
 const statusText = document.getElementById('status-text');
+const documentStats = document.getElementById('document-stats');
+const cursorPosition = document.getElementById('cursor-position');
+const outlinePanel = document.getElementById('outline-panel');
+const outlineList = document.getElementById('outline-list');
 
 // Create editor
 editorView = createEditor(editorPane, (content) => {
-  // On content change
+  if (isProgrammaticChange) {
+    return;
+  }
+
   if (preview) {
     preview.debouncedUpdate();
   }
   setModified(true);
-});
+  scheduleDraftSave(content);
+  updateOutline(content);
+}, (state) => updateDocumentInfo(state));
 
 // Setup preview
-preview = setupPreview(previewContent, () => getEditorContent(editorView));
+preview = setupPreview(previewContent, () => ({
+  content: getEditorContent(editorView),
+  baseUrl: documentBaseUrl
+}));
 
 // Divider drag to resize
 const divider = document.getElementById('divider');
@@ -95,6 +117,15 @@ function setModified(modified) {
   window.electronAPI.setDirtyState(modified);
 }
 
+function replaceDocumentContent(content) {
+  isProgrammaticChange = true;
+  setEditorContent(editorView, content);
+  isProgrammaticChange = false;
+  preview.update();
+  updateOutline(content);
+  updateDocumentInfo(editorView.state);
+}
+
 function updateFileName(filePath) {
   if (filePath) {
     const name = filePath.split(/[/\\]/).pop();
@@ -107,8 +138,9 @@ function updateFileName(filePath) {
 }
 
 function setStatus(text) {
+  clearTimeout(statusTimer);
   statusText.textContent = text;
-  setTimeout(() => { statusText.textContent = '就绪'; }, 2000);
+  statusTimer = setTimeout(() => { statusText.textContent = '就绪'; }, 2000);
 }
 
 function showOperationError(action, error) {
@@ -124,18 +156,113 @@ function confirmDiscardChanges(actionText) {
   return confirm(`当前文档已修改但未保存，确定要${actionText}吗？`);
 }
 
+function countWords(content) {
+  const cjkCharacters = content.match(/[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/g)?.length || 0;
+  const words = content.match(/[\p{L}\p{N}_]+/gu)?.filter((word) => !/^[\u3400-\u9fff]+$/.test(word)).length || 0;
+  return cjkCharacters + words;
+}
+
+function formatDescription(format) {
+  const encoding = format.encoding === 'utf16le'
+    ? 'UTF-16 LE'
+    : format.encoding === 'utf16be' ? 'UTF-16 BE' : 'UTF-8';
+  return `${encoding}${format.bom ? ' BOM' : ''} · ${format.eol === 'crlf' ? 'CRLF' : 'LF'}`;
+}
+
+function updateDocumentInfo(state) {
+  if (!state || !documentStats || !cursorPosition) {
+    return;
+  }
+
+  const content = state.doc.toString();
+  const line = state.doc.lineAt(state.selection.main.head);
+  const column = state.selection.main.head - line.from + 1;
+  documentStats.textContent = `${countWords(content)} 字 · ${state.doc.lines} 行 · ${formatDescription(documentFormat)}`;
+  cursorPosition.textContent = `行 ${line.number}，列 ${column}`;
+}
+
+function updateOutline(content) {
+  outlineList.replaceChildren();
+  let offset = 0;
+  let headingCount = 0;
+
+  content.split('\n').forEach((line) => {
+    const match = line.match(/^(#{1,6})\s+(.+?)\s*#*\s*$/);
+    if (match) {
+      headingCount += 1;
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'outline-item';
+      button.textContent = match[2];
+      button.style.setProperty('--outline-level', match[1].length);
+      const position = offset;
+      button.addEventListener('click', () => focusEditorPosition(editorView, position));
+      outlineList.appendChild(button);
+    }
+    offset += line.length + 1;
+  });
+
+  if (headingCount === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'outline-empty';
+    empty.textContent = '当前文档没有标题';
+    outlineList.appendChild(empty);
+  }
+}
+
+function toggleOutline() {
+  outlinePanel.classList.toggle('hidden');
+  document.getElementById('btn-outline').classList.toggle('active', !outlinePanel.classList.contains('hidden'));
+}
+
+function scheduleDraftSave(content) {
+  clearTimeout(draftTimer);
+  draftTimer = setTimeout(async () => {
+    const result = await window.electronAPI.saveRecoveryDraft({
+      content,
+      filePath: currentFilePath,
+      format: documentFormat
+    });
+    if (!result.success) {
+      console.warn('草稿保存失败:', result.error);
+    }
+  }, 1000);
+}
+
+async function clearRecoveryDraft() {
+  clearTimeout(draftTimer);
+  draftTimer = null;
+  await window.electronAPI.clearRecoveryDraft();
+}
+
+function applyDocument({ filePath, content, format, baseUrl, modified, status }) {
+  currentFilePath = filePath || null;
+  documentFormat = format || documentFormat;
+  documentBaseUrl = baseUrl || null;
+  replaceDocumentContent(content);
+  updateFileName(currentFilePath);
+  setModified(modified);
+  if (status) {
+    setStatus(status);
+  }
+}
+
 // File operations
 async function newFile() {
   if (!confirmDiscardChanges('新建文件')) {
     return;
   }
 
-  currentFilePath = null;
-  setEditorContent(editorView, '');
-  preview.update();
-  updateFileName(null);
-  setModified(false);
-  setStatus('已新建文件');
+  await clearRecoveryDraft();
+  documentFormat = await window.electronAPI.getDefaultDocumentFormat();
+  applyDocument({
+    filePath: null,
+    content: '',
+    format: documentFormat,
+    baseUrl: null,
+    modified: false,
+    status: '已新建文件'
+  });
 }
 
 async function openFile() {
@@ -151,11 +278,19 @@ async function openFile() {
 
 async function saveFile() {
   const content = getEditorContent(editorView);
-  const result = await window.electronAPI.saveFile({ filePath: currentFilePath, content });
+  const result = await window.electronAPI.saveFile({
+    filePath: currentFilePath,
+    content,
+    format: documentFormat
+  });
   if (result.success) {
     currentFilePath = result.filePath;
+    documentFormat = result.format;
+    documentBaseUrl = result.baseUrl;
     updateFileName(result.filePath);
     setModified(false);
+    updateDocumentInfo(editorView.state);
+    await clearRecoveryDraft();
     setStatus('已保存');
   } else if (result && result.error) {
     showOperationError('保存文件', result.error);
@@ -164,11 +299,20 @@ async function saveFile() {
 
 async function saveFileAs() {
   const content = getEditorContent(editorView);
-  const result = await window.electronAPI.saveFileAs({ content });
+  const result = await window.electronAPI.saveFileAs({
+    content,
+    format: documentFormat,
+    filePath: currentFilePath
+  });
   if (result.success) {
     currentFilePath = result.filePath;
+    documentFormat = result.format;
+    documentBaseUrl = result.baseUrl;
+    preview.update();
     updateFileName(result.filePath);
     setModified(false);
+    updateDocumentInfo(editorView.state);
+    await clearRecoveryDraft();
     setStatus('已保存');
   } else if (result && result.error) {
     showOperationError('另存为', result.error);
@@ -180,12 +324,16 @@ async function closeFile() {
     const confirmed = confirm('当前文档已修改但未保存，确定要关闭吗？');
     if (!confirmed) return;
   }
-  currentFilePath = null;
-  setEditorContent(editorView, '');
-  preview.update();
-  updateFileName(null);
-  setModified(false);
-  setStatus('已关闭文档');
+  await clearRecoveryDraft();
+  documentFormat = await window.electronAPI.getDefaultDocumentFormat();
+  applyDocument({
+    filePath: null,
+    content: '',
+    format: documentFormat,
+    baseUrl: null,
+    modified: false,
+    status: '已关闭文档'
+  });
   editorView.dispatch({ selection: { anchor: 0 } });
   editorView.focus();
 }
@@ -204,6 +352,39 @@ async function exportPDF() {
     showOperationError('导出 PDF', result.error);
   } else {
     setStatus('就绪');
+  }
+}
+
+async function restoreDraftOnStartup() {
+  const draft = await window.electronAPI.getRecoveryDraft();
+  if (!draft) {
+    return;
+  }
+
+  const source = draft.filePath ? `“${draft.filePath.split(/[/\\]/).pop()}”` : '未命名文档';
+  const savedAt = draft.savedAt ? new Date(draft.savedAt).toLocaleString() : '上次编辑时';
+  const shouldRestore = confirm(`发现${source}的恢复草稿（${savedAt}），是否恢复？`);
+
+  if (!shouldRestore) {
+    await clearRecoveryDraft();
+    return;
+  }
+
+  applyDocument({
+    filePath: draft.filePath,
+    content: draft.content,
+    format: draft.format,
+    baseUrl: null,
+    modified: true,
+    status: '已恢复未保存草稿'
+  });
+
+  if (draft.filePath) {
+    const result = await window.electronAPI.getDocumentBaseUrl(draft.filePath);
+    if (result.success) {
+      documentBaseUrl = result.baseUrl;
+      preview.update();
+    }
   }
 }
 
@@ -268,6 +449,7 @@ function hello() {
           <tr><td><kbd>Ctrl+O</kbd></td><td>打开文件</td></tr>
           <tr><td><kbd>Ctrl+S</kbd></td><td>保存文件</td></tr>
           <tr><td><kbd>Ctrl+Shift+S</kbd></td><td>另存为</td></tr>
+          <tr><td><kbd>Ctrl+F</kbd></td><td>查找与替换</td></tr>
           <tr><td><kbd>Ctrl+W</kbd></td><td>关闭文档</td></tr>
           <tr><td><kbd>F1</kbd></td><td>语法参考</td></tr>
         </tbody>
@@ -292,6 +474,8 @@ document.getElementById('btn-open').addEventListener('click', openFile);
 document.getElementById('btn-save').addEventListener('click', saveFile);
 document.getElementById('btn-export-pdf').addEventListener('click', exportPDF);
 document.getElementById('btn-close').addEventListener('click', closeFile);
+document.getElementById('btn-outline').addEventListener('click', toggleOutline);
+document.getElementById('btn-outline-close').addEventListener('click', toggleOutline);
 
 // Menu events from main process
 window.electronAPI.onMenuNew(newFile);
@@ -301,13 +485,33 @@ window.electronAPI.onMenuSaveAs(saveFileAs);
 window.electronAPI.onMenuClose(closeFile);
 window.electronAPI.onMenuExportPDF(exportPDF);
 window.electronAPI.onMenuHelpSyntax(showSyntaxHelp);
-window.electronAPI.onFileOpened(({ filePath, content }) => {
-  currentFilePath = filePath;
-  setEditorContent(editorView, content);
-  preview.update();
-  updateFileName(filePath);
-  setModified(false);
-  setStatus('已打开文件');
+window.electronAPI.onFileOpened(async ({ filePath, content, format, baseUrl }) => {
+  await clearRecoveryDraft();
+  applyDocument({
+    filePath,
+    content,
+    format,
+    baseUrl,
+    modified: false,
+    status: '已打开文件'
+  });
+});
+window.electronAPI.onFileChangedExternally(async ({ filePath }) => {
+  if (filePath !== currentFilePath) {
+    return;
+  }
+
+  const message = isModified
+    ? '文件已被其他程序修改。重新加载会丢失当前未保存内容，是否继续？'
+    : '文件已被其他程序修改，是否重新加载最新内容？';
+  if (!confirm(message)) {
+    return;
+  }
+
+  const result = await window.electronAPI.openFilePath(filePath);
+  if (result.error) {
+    showOperationError('重新加载文件', result.error);
+  }
 });
 
 // Set initial content with a welcome message
@@ -344,6 +548,16 @@ function hello() {
 开始编辑吧！
 `;
 
-setEditorContent(editorView, welcomeContent);
-preview.update();
-setModified(false);
+async function initializeApp() {
+  documentFormat = await window.electronAPI.getDefaultDocumentFormat();
+  applyDocument({
+    filePath: null,
+    content: welcomeContent,
+    format: documentFormat,
+    baseUrl: null,
+    modified: false
+  });
+  await restoreDraftOnStartup();
+}
+
+initializeApp();

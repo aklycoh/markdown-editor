@@ -8,6 +8,12 @@
 - **实时预览** — 右侧面板同步渲染，基于 markdown-it
 - **自动补全** — 输入 `#`、`[`、`!` 等字符触发 Markdown 语法提示
 - **文件操作** — 新建、打开、保存、另存为、关闭
+- **自动恢复** — 编辑内容自动保存为恢复草稿，异常退出后可继续编辑
+- **格式兼容** — 保留原文件的 UTF-8/UTF-16、BOM 和 LF/CRLF，新文件在 Windows 默认使用 UTF-8 BOM
+- **本地资源** — 相对图片路径会基于当前 Markdown 文件目录解析
+- **查找替换** — 使用 CodeMirror 原生查找与替换面板
+- **文档大纲** — 按标题层级快速浏览并跳转
+- **文档统计** — 实时显示字数、行数、编码格式和光标位置
 - **导出 PDF** — 将预览内容导出为排版精美的 PDF 文件
 - **未保存提醒** — 关闭窗口或切换文件时提示保存
 - **可调分割线** — 拖动中间分割线调整编辑区和预览区比例
@@ -24,6 +30,7 @@
 | Ctrl+O | 打开文件 |
 | Ctrl+S | 保存文件 |
 | Ctrl+Shift+S | 另存为 |
+| Ctrl+F | 查找与替换 |
 | Ctrl+P | 导出 PDF |
 | Ctrl+W | 关闭文档 |
 | F1 | 语法参考 |
@@ -51,15 +58,25 @@ npm install
 npm start       # 自动打包前端 bundle 并启动应用
 ```
 
+### 质量检查
+
+```bash
+npm test        # 单元测试 + Electron 启动冒烟测试
+npm run check   # 测试 + 主进程和预加载脚本语法检查
+```
+
 ### 项目结构
 
 ```
 electron/
   main.js         — 主进程（窗口、菜单、文件 I/O、自动更新）
   preload.js      — IPC 桥接层
+  file-utils.js   — 编码检测、换行保留与原子写入
+  draft-store.js  — 未保存草稿持久化
 src/
   index.html      — 页面结构
   style.css       — 全局样式
+  print.css       — PDF 打印样式
   app.js          — 渲染进程入口（状态管理、UI 交互）
   editor.js       — CodeMirror 编辑器配置
   autocomplete.js — Markdown 自动补全
@@ -71,6 +88,7 @@ build.js          — esbuild 打包脚本
 scripts/
   generate-icon.js — 图标生成脚本
   png-to-ico.js    — PNG 转 ICO 脚本
+tests/             — 文件格式、草稿恢复和 Electron 启动测试
 ```
 
 ## 发布新版本

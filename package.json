@@ -6,6 +6,9 @@
   "scripts": {
     "start": "node build.js && electron .",
     "build": "node build.js",
+    "pretest": "node build.js",
+    "test": "node --test tests/*.test.js",
+    "check": "npm test && node -c electron/main.js && node -c electron/preload.js",
     "pack": "node build.js && electron-builder --dir",
     "dist": "node build.js && electron-builder",
     "dist:win": "node build.js && electron-builder --win",
@@ -25,12 +28,13 @@
     "@codemirror/lang-markdown": "^6.5.0",
     "@codemirror/language": "^6.12.2",
     "@codemirror/language-data": "^6.5.2",
+    "@codemirror/search": "^6.7.1",
     "@codemirror/state": "^6.6.0",
     "@codemirror/view": "^6.40.0",
     "@lezer/highlight": "^1.2.3",
     "electron-updater": "^6.8.3",
-    "esbuild": "^0.27.4",
-    "markdown-it": "^14.1.1"
+    "esbuild": "^0.28.1",
+    "markdown-it": "^14.3.0"
   },
   "build": {
     "appId": "com.markdown-editor.app",
@@ -39,6 +43,7 @@
       "electron/**/*",
       "src/index.html",
       "src/style.css",
+      "src/print.css",
       "src/bundle.js",
       "src/bundle.js.map"
     ],
@@ -58,7 +63,10 @@
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
-      "installerLanguages": ["zh_CN", "en_US"]
+      "installerLanguages": [
+        "zh_CN",
+        "en_US"
+      ]
     },
     "publish": {
       "provider": "github",

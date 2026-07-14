@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: file: https: http:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>Markdown Editor</title>
   <link rel="stylesheet" href="style.css">
 </head>
@@ -36,6 +37,12 @@
     </div>
     <div class="toolbar-right">
       <span class="status-text" id="status-text">就绪</span>
+      <span class="document-meta" id="document-stats">0 字 · 1 行</span>
+      <span class="document-meta" id="cursor-position">行 1，列 1</span>
+      <button id="btn-outline" title="文档大纲">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M2 3h2v2H2V3zm3 0h9v2H5V3zM2 7h2v2H2V7zm3 0h9v2H5V7zm-3 4h2v2H2v-2zm3 0h9v2H5v-2z"/></svg>
+        大纲
+      </button>
     </div>
   </div>
   <div class="main-container">
@@ -46,6 +53,13 @@
     <div class="preview-pane" id="preview-pane">
       <div class="preview-content markdown-body" id="preview-content"></div>
     </div>
+    <aside class="outline-panel hidden" id="outline-panel">
+      <div class="outline-header">
+        <strong>文档大纲</strong>
+        <button id="btn-outline-close" title="关闭大纲">&times;</button>
+      </div>
+      <div class="outline-list" id="outline-list"></div>
+    </aside>
   </div>
   <script src="bundle.js"></script>
 </body>
